@@ -1,0 +1,36 @@
+{
+  "name": "ogpulse-check",
+  "version": "0.1.0",
+  "description": "Lightweight Open Graph, image, redirect, and AI crawler checks for CI",
+  "type": "module",
+  "bin": {
+    "ogpulse-check": "./bin/ogpulse-check.js"
+  },
+  "files": [
+    "action.yml",
+    "bin",
+    "src",
+    "README.md"
+  ],
+  "scripts": {
+    "test": "node --test test/check.test.js test/cli.test.js test/html.test.js test/image.test.js test/robots.test.js",
+    "smoke": "node bin/ogpulse-check.js --help"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "keywords": [
+    "open-graph",
+    "opengraph",
+    "seo",
+    "geo",
+    "github-action",
+    "cli"
+  ],
+  "homepage": "https://ogpulse.xyz",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/goudaren0528/OGpulse.git",
+    "directory": "packages/ogpulse-check"
+  }
+}

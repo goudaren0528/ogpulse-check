@@ -1,0 +1,50 @@
+name: "OGPulse Check"
+description: "Check Open Graph tags, image bytes and dimensions, redirects, and AI crawler access before deploy."
+author: "OGPulse"
+branding:
+  icon: "check-circle"
+  color: "purple"
+
+inputs:
+  url:
+    description: "Public page URL to inspect."
+    required: true
+  strict:
+    description: "Fail on warnings as well as errors."
+    required: false
+    default: "false"
+  json:
+    description: "Print the machine-readable JSON report."
+    required: false
+    default: "false"
+  ai_bots:
+    description: "Check robots.txt and llms.txt for 9 AI crawlers."
+    required: false
+    default: "true"
+  timeout_ms:
+    description: "Page fetch timeout in milliseconds."
+    required: false
+    default: "8000"
+
+runs:
+  using: "composite"
+  steps:
+    - name: Run ogpulse-check
+      shell: bash
+      env:
+        ACTION_PATH: ${{ github.action_path }}
+        INPUT_URL: ${{ inputs.url }}
+        INPUT_STRICT: ${{ inputs.strict }}
+        INPUT_JSON: ${{ inputs.json }}
+        INPUT_AI_BOTS: ${{ inputs.ai_bots }}
+        INPUT_TIMEOUT_MS: ${{ inputs.timeout_ms }}
+      run: |
+        set -euo pipefail
+        args=("$INPUT_URL")
+        case "$INPUT_STRICT" in true|True|1) args+=("--strict") ;; esac
+        case "$INPUT_JSON" in true|True|1) args+=("--json") ;; esac
+        case "$INPUT_AI_BOTS" in false|False|0) args+=("--no-ai-bots") ;; esac
+        if [ -n "$INPUT_TIMEOUT_MS" ]; then
+          args+=("--timeout" "$INPUT_TIMEOUT_MS")
+        fi
+        node "$ACTION_PATH/bin/ogpulse-check.js" "${args[@]}"
