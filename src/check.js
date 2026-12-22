@@ -544,6 +544,7 @@ export async function checkPage(rawUrl, options = {}) {
       declaredWidth: meta.ogImageWidth,
       declaredHeight: meta.ogImageHeight,
       twitterCard: meta.twitterCard,
+      themeColor: meta.metaTags.find((tag) => tag.key.toLowerCase() === "theme-color")?.value || "",
       canonical: meta.canonical,
     },
     image: imageProbe,
