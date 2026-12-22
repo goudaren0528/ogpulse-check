@@ -4,7 +4,7 @@
   "description": "Lightweight Open Graph, image, redirect, and AI crawler checks for CI",
   "type": "module",
   "bin": {
-    "ogpulse-check": "./bin/ogpulse-check.js"
+    "ogpulse-check": "bin/ogpulse-check.js"
   },
   "files": [
     "action.yml",
@@ -30,7 +30,6 @@
   "homepage": "https://ogpulse.xyz",
   "repository": {
     "type": "git",
-    "url": "https://github.com/goudaren0528/OGpulse.git",
-    "directory": "packages/ogpulse-check"
+    "url": "git+https://github.com/goudaren0528/ogpulse-check.git"
   }
 }
