@@ -1,12 +1,19 @@
-import { parseHtmlHead } from "./html.js";
+import {
+  META_HEAD_WINDOW_BYTES,
+  analyzeHtmlHeadWindow,
+  formatBloatContributors,
+  parseHtmlHead,
+} from "./html.js";
 import { parseContentRangeTotal, sniffImageHeader } from "./image.js";
 import { AI_BOTS, parseRobotsTxtAiBots } from "./robots.js";
 import { safeFetch } from "./ssrf.js";
 
-const USER_AGENT = "OGPulseCheck/0.1 (+https://ogpulse.xyz)";
+const USER_AGENT = "OGPulseCheck/0.2 (+https://ogpulse.xyz)";
 const PAGE_MAX_BYTES = 2 * 1024 * 1024;
 const RANGE_LIMIT_BYTES = 64 * 1024;
 const IMAGE_FULL_MAX_BYTES = 6 * 1024 * 1024;
+const DEFAULT_MAX_IMAGE_KB = 600;
+const DEFAULT_MAX_HEAD_KB = 300;
 const STATUS_PRIORITY = { error: 0, warning: 1, pass: 2 };
 const VALID_TWITTER_CARDS = new Set(["summary", "summary_large_image", "app", "player"]);
 
@@ -20,6 +27,11 @@ export function normalizeInputUrl(raw) {
 
 function formatKb(bytes) {
   return `${Math.round(bytes / 1024)} KB`;
+}
+
+function formatDecimalKb(bytes) {
+  const kb = bytes / 1000;
+  return kb >= 100 ? `${Math.round(kb)} KB` : `${kb.toFixed(1)} KB`;
 }
 
 function parsePositiveInt(raw) {
@@ -208,7 +220,16 @@ async function probeLlmsTxt(origin, options) {
   }
 }
 
-function buildFindings({ status, durationMs, redirectCount, meta, imageProbe, ai }) {
+function buildFindings({
+  status,
+  durationMs,
+  redirectCount,
+  meta,
+  imageProbe,
+  headWindow,
+  ai,
+  maxImageBytes,
+}) {
   const findings = [];
   const primaryImage = meta.ogImage || meta.twitterImage;
 
@@ -247,20 +268,21 @@ function buildFindings({ status, durationMs, redirectCount, meta, imageProbe, ai
         fix: "Verify the image URL returns HTTP 200 without authentication, hotlink blocking, or exceeding 6 MB.",
       });
     } else if (typeof imageProbe.byteSize === "number") {
-      if (imageProbe.byteSize > 5 * 1024 * 1024) {
+      const limitKbLabel = `${Math.round(maxImageBytes / 1000)} KB`;
+      if (imageProbe.byteSize > maxImageBytes) {
         findings.push({
           id: "og-image-size",
           status: "error",
-          title: "Image file size exceeds 5 MB",
-          message: `Image size is ${(imageProbe.byteSize / (1024 * 1024)).toFixed(2)} MB. Large assets may be slow or rejected by some crawlers; limits differ by platform.`,
-          fix: "Compress the image (e.g. JPEG 90% with EXIF stripped or optimized PNG/WebP), append a cache-buster like ?v=2 to og:image after replacing it, and re-test on the deployed link.",
+          title: `Image exceeds ${limitKbLabel} limit`,
+          message: `Image size is ${formatKb(imageProbe.byteSize)}, above the configured ${limitKbLabel} threshold (Meta documents < 600 KB for WhatsApp link-preview images, separate from the 300 KB HTML <head> scan window).`,
+          fix: `Compress the image below ${limitKbLabel} (ideally <= 300 KiB via JPEG 85-90% without EXIF or optimized PNG/WebP), append ?v=2 to og:image after replacing it, and re-test on real iOS and Android devices.`,
         });
       } else if (imageProbe.byteSize > 300 * 1024) {
         findings.push({
           id: "og-image-size",
           status: "warning",
-          title: "Image exceeds OGPulse's 300 KiB target",
-          message: `Image size is ${formatKb(imageProbe.byteSize)}. This exceeds OGPulse's conservative optimization target for faster crawler fetches. Meta separately documents that WhatsApp link-preview images should be under 600 KB, but this probe does not reproduce an in-app WhatsApp preview.`,
+          title: `Image exceeds OGPulse's 300 KiB target (under ${limitKbLabel})`,
+          message: `Image size is ${formatKb(imageProbe.byteSize)}. This is within the ${limitKbLabel} limit, but exceeds OGPulse's conservative 300 KiB fast-load optimization target.`,
           fix: "Optimize toward 300 KiB when practical, append ?v=2 to og:image after swapping the file to bust WhatsApp/X caches, and verify in the target client.",
         });
       } else {
@@ -268,9 +290,66 @@ function buildFindings({ status, durationMs, redirectCount, meta, imageProbe, ai
           id: "og-image-size",
           status: "pass",
           title: "Image within OGPulse's conservative weight target",
-          message: `Image size is ${formatKb(imageProbe.byteSize)}, within OGPulse's 300 KiB optimization target. This is a practical target, separate from Meta's under-600-KB WhatsApp image guidance.`,
+          message: `Image size is ${formatKb(imageProbe.byteSize)}, within OGPulse's 300 KiB optimization target and under the ${limitKbLabel} limit.`,
         });
       }
+    }
+  }
+
+  if (headWindow) {
+    const budget = headWindow.budgetBytes;
+    const budgetLabel = `${Math.round(budget / 1000)} KB`;
+    const criticalOffset = headWindow.ogImageTagByteOffset ?? headWindow.lastOgTagByteOffset;
+    const bloatSummary = formatBloatContributors(headWindow.bloatContributors);
+    const bloatNote = bloatSummary ? ` Largest <head> bloat: ${bloatSummary}.` : "";
+
+    if (headWindow.ogInBody) {
+      findings.push({
+        id: "html-head-300kb-window",
+        status: "error",
+        title: "Open Graph tags found outside <head>",
+        message: `At least one og:* tag appears after </head> (</head> closes at ${formatDecimalKb(headWindow.headCloseByteOffset ?? 0)}). Social crawlers expect Open Graph tags inside <head> within the first ${budgetLabel} of decoded HTML.`,
+        fix: "Move og:title, og:description, og:url, and og:image near the top of <head> before inline styles or scripts.",
+      });
+    } else if (criticalOffset !== null && criticalOffset > budget) {
+      const tagName = headWindow.ogImageTagByteOffset !== null ? "og:image" : "og:*";
+      findings.push({
+        id: "html-head-300kb-window",
+        status: "error",
+        title: `OG tags appear past Meta's ${budgetLabel} HTML window`,
+        message: `${tagName} ends at ${formatDecimalKb(criticalOffset)} of decoded HTML, past the ${budgetLabel} <head> scan window (separate from the 600 KB image file-size limit).${bloatNote}`,
+        fix: "Render og:* meta tags at the top of <head> and defer or externalize large inline CSS, hydration JSON, or scripts.",
+      });
+    } else if (
+      headWindow.headCloseByteOffset !== null &&
+      headWindow.headCloseByteOffset > budget
+    ) {
+      findings.push({
+        id: "html-head-300kb-window",
+        status: "warning",
+        title: `</head> closes past ${budgetLabel} (OG tags still inside)`,
+        message: `OG tags sit within the first ${budgetLabel}${criticalOffset !== null ? ` (${formatDecimalKb(criticalOffset)})` : ""}, but </head> closes at ${formatDecimalKb(headWindow.headCloseByteOffset)}. Adding inline scripts or CSS above OG tags could silently break WhatsApp previews.${bloatNote}`,
+        fix: "Keep OG tags pinned to the top of <head> and trim oversized inline styles or scripts so </head> stays under 300 KB.",
+      });
+    } else if (
+      headWindow.headCloseByteOffset !== null &&
+      headWindow.headCloseByteOffset > budget * 0.8
+    ) {
+      const pct = Math.round((headWindow.headCloseByteOffset / budget) * 100);
+      findings.push({
+        id: "html-head-300kb-window",
+        status: "warning",
+        title: `HTML <head> approaching ${budgetLabel} window (${pct}%)`,
+        message: `</head> closes at ${formatDecimalKb(headWindow.headCloseByteOffset)} of ${budgetLabel} decoded HTML${criticalOffset !== null ? ` (OG tags end at ${formatDecimalKb(criticalOffset)})` : ""}.${bloatNote}`,
+        fix: "Watch inline CSS/JS growth in <head> and keep Open Graph meta tags rendered first.",
+      });
+    } else if (headWindow.headCloseByteOffset !== null) {
+      findings.push({
+        id: "html-head-300kb-window",
+        status: "pass",
+        title: `HTML <head> within ${budgetLabel} scan window`,
+        message: `${criticalOffset !== null ? `OG tags end at ${formatDecimalKb(criticalOffset)}; ` : ""}</head> closes at ${formatDecimalKb(headWindow.headCloseByteOffset)} of decoded HTML (independent of the 600 KB image limit).`,
+      });
     }
   }
 
@@ -469,11 +548,22 @@ export async function checkPage(rawUrl, options = {}) {
   const normalizedUrl = normalizeInputUrl(rawUrl);
   if (!normalizedUrl) throw new Error("A URL is required.");
 
+  const maxImageKb =
+    Number.isFinite(options.maxImageKb) && options.maxImageKb > 0
+      ? options.maxImageKb
+      : DEFAULT_MAX_IMAGE_KB;
+  const maxHeadKb =
+    Number.isFinite(options.maxHeadKb) && options.maxHeadKb > 0
+      ? options.maxHeadKb
+      : DEFAULT_MAX_HEAD_KB;
+
   const settings = {
     allowPrivate: options.allowPrivate === true,
     fetchImpl: options.fetchImpl,
     timeoutMs: Number.isFinite(options.timeoutMs) ? options.timeoutMs : 8000,
     aiBots: options.aiBots !== false,
+    maxImageKb,
+    maxHeadKb,
   };
 
   let page;
@@ -497,6 +587,12 @@ export async function checkPage(rawUrl, options = {}) {
   }
 
   const html = new TextDecoder("utf-8", { fatal: false }).decode(page.buffer);
+  const headWindow = analyzeHtmlHeadWindow(
+    html,
+    page.buffer.byteLength,
+    Boolean(page.exceededMaxBytes),
+    Math.round(settings.maxHeadKb * 1000) || META_HEAD_WINDOW_BYTES
+  );
   const meta = parseHtmlHead(html);
   const origin = new URL(page.finalUrl).origin;
 
@@ -524,7 +620,9 @@ export async function checkPage(rawUrl, options = {}) {
     redirectCount: page.redirectCount,
     meta,
     imageProbe,
+    headWindow,
     ai,
+    maxImageBytes: Math.round(settings.maxImageKb * 1000),
   });
   const summary = computeSummary(findings);
   const ok = summary.errors === 0;
@@ -536,6 +634,10 @@ export async function checkPage(rawUrl, options = {}) {
     redirects: page.redirectCount,
     durationMs: page.durationMs,
     ok,
+    thresholds: {
+      maxImageKb: settings.maxImageKb,
+      maxHeadKb: settings.maxHeadKb,
+    },
     meta: {
       title: meta.title,
       ogTitle: meta.ogTitle,
@@ -547,6 +649,7 @@ export async function checkPage(rawUrl, options = {}) {
       themeColor: meta.metaTags.find((tag) => tag.key.toLowerCase() === "theme-color")?.value || "",
       canonical: meta.canonical,
     },
+    headWindow,
     image: imageProbe,
     ai,
     findings,

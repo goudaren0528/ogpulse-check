@@ -1,6 +1,6 @@
 {
   "name": "ogpulse-check",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Lightweight Open Graph, image, redirect, and AI crawler checks for CI",
   "type": "module",
   "bin": {
@@ -13,7 +13,7 @@
     "README.md"
   ],
   "scripts": {
-    "test": "node --test test/check.test.js test/cli.test.js test/html.test.js test/image.test.js test/robots.test.js",
+    "test": "node --test test/check.test.js test/cli.test.js test/html.test.js test/image.test.js test/robots.test.js test/head-window-and-policy.test.js",
     "smoke": "node bin/ogpulse-check.js --help"
   },
   "engines": {
